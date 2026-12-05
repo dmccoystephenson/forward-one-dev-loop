@@ -65,7 +65,8 @@ If a required workflow shows no successful run in its whole recorded history on 
 **Close stale-open issues first.** Check whether any open issues were resolved by
 recent PRs but not yet closed. Cross-reference `git log` against open issue titles:
 ```bash
-gh issue close <number> --comment "Resolved in PR #<n>."
+gh-post issue comment <number> --body "Resolved in PR #<n>."
+gh issue close <number>
 ```
 
 Scan for improvements not yet tracked:
@@ -223,12 +224,14 @@ Count the soft ceiling against **non-test net LOC**. If non-test changes exceed 
 
 ### Phase 4 — PR
 
+**Session tools.** Where `pr-wait`, `pr-land` and `gh-post` are on `PATH` (`command -v pr-wait pr-land gh-post`), use them instead of the raw `gh` steps they replace; where they are absent, run the `gh` fallback shown beside each. `gh-post` wraps `gh pr create`, `gh pr comment`, `gh issue create` and `gh issue comment`: it refuses first-person prose and appends the sign-off and attribution, so bodies are written in passive voice and a hand-typed sign-off is never needed. `pr-wait` blocks until every check on the PR head is terminal and prints one verdict line (`PASS`, `PASS-LOCALCI`, `FAIL`, `BILLING`, `NO-CHECKS`, `TIMEOUT`; exit 0 is green); on a private repo whose hosted jobs are refused for billing it exits 2 and prints the `localci` command to run, after which `pr-wait` is re-run. Record the head SHA the verdict was read on (`gh pr view <number> --json headRefOid -q .headRefOid`) for the merge. `pr-land` is the mechanical merge gate (head branch, head SHA, every check pass/skipping or `localci` success, `--match-head-commit`). It is the gate, **never the permission**: whether this loop may merge at all is still decided by the merge rules in Phase 8.
+
 **Before pushing, verify each `Closes #N`.** For every issue number you plan to reference, run `gh issue view <N>` and confirm the title and body match what this PR does. Numbers carried forward from earlier session context or from summarized prior cycles are a common source of wrong-issue auto-closes — if a referenced issue describes unrelated work, omit the `Closes` reference and either file a new issue or note `No tracking issue — gap found during triage.` in the PR body.
 
 ```bash
 git push -u origin feature/<short-description>
 # compose the body with the Write tool to a uniquely-named scratch file first (Phase 3 scratch-file rule)
-gh pr create --title "..." --body-file <scratch-file-path>
+gh-post pr create --title "..." --body-file <scratch-file-path>
 ```
 
 PR body must include:
@@ -248,7 +251,8 @@ Perform a self-review. This step is anchored on external signals (CI, the rubric
 1. **Wait for CI to be green.** This is the external anchor for the rubric below; without it, the rubric is just opinion.
 
    ```bash
-   gh pr checks <number> --watch
+   pr-wait McElyea/forward-one <number>
+   # without pr-wait: gh pr checks <number> --watch
    ```
 
    If it fails, fix the underlying issue, push, and re-confirm. Do not start the rubric until CI passes.
@@ -316,7 +320,7 @@ Perform a self-review. This step is anchored on external signals (CI, the rubric
    #   - ...
    #
    #   <one-line summary; fold any out-of-diff observations into this body>
-   gh pr comment <number> --body-file <scratch-file-path>
+   gh-post pr comment <number> --body-file <scratch-file-path>
    ```
    Remove the scratch file afterward per the scratch-file-handling rule above.
 
@@ -392,7 +396,7 @@ Only proceed when a complete pass finds nothing wrong.
 
 **Regression gate.** For each issue in `Closes #N` that is a bug fix or describes incorrect behavior, verify the diff includes a new or modified test (or, for projects whose external anchor is manual validation, a new validation step) that exercises the fix — and that it was confirmed empirically (the Phase 4 revert-and-run, or its fallback ladder when the local anchor cannot run: FAIL/RED with the fix reverted, PASS/GREEN with it restored), not by reasoning alone. If absent, do not merge — either add the regression coverage or reclassify the issue. Per RESEARCH.md §3, regression evidence is the only way to distinguish a real fix from a coincidental patch.
 
-**Do-not-auto-merge path check.** Before invoking `gh pr merge`, list the files this PR modifies and check them against the do-not-auto-merge list. If any modified path matches, do not merge automatically — leave the PR open and report to the user for manual review.
+**Do-not-auto-merge path check.** Before invoking `pr-land` (or `gh pr merge`), list the files this PR modifies and check them against the do-not-auto-merge list. If any modified path matches, do not merge automatically — leave the PR open and report to the user for manual review.
 
 ```bash
 git diff --name-only origin/main...HEAD
@@ -416,9 +420,12 @@ Repo-specific entries:
 If no modified path matches, proceed:
 
 ```bash
-gh pr merge <number> --squash --delete-branch
+pr-land McElyea/forward-one <number> --branch feature/<short-description> --sha <head SHA the anchor passed on> --method squash --delete-branch
+# without pr-land: gh pr merge <number> --squash --delete-branch --match-head-commit <head SHA the anchor passed on>
 git checkout main && git pull
 ```
+
+`pr-land` refuses (exit 1) when the PR's head branch is not this cycle's branch, its head is not the SHA the anchor passed on, or any check is not pass/skipping; treat a refusal as a red anchor (re-run the CI wait on the new head), never as something to work around. It checks mechanics only: every merge rule in this phase still decides whether to run it at all.
 
 **Review-ready hand-off is a valid terminal state — not a failed cycle.** On a repo with no autonomous merge path (branch-protected `main` requiring an approving review, and/or repository auto-merge disabled), a clean, anchor-green PR's true terminal state is *open + self-review posted + awaiting human approval*. Expect `gh pr merge` → `the base branch policy prohibits the merge` and `--auto` → `Auto merge is not allowed for this repository`. **Never use `--admin`** to bypass a deliberately-configured human gate, and a later self-audit must not score "could not auto-merge" as a failure. A do-not-auto-merge path match blocks **autonomous** merge only: if the human codeowner explicitly authorizes the merge after being shown which protected path matched, that authorization satisfies the hold — proceed (still run the Phase 7 docs sweep + the regression gate above first), and state in the merge report which protected path was overridden and by whose authorization.
 
@@ -431,7 +438,8 @@ git checkout main && git pull
 Verify issues auto-closed. Close any that did not:
 ```bash
 gh issue list --state open
-gh issue close <number> --comment "Resolved in PR #<n>."
+gh-post issue comment <number> --body "Resolved in PR #<n>."
+gh issue close <number>
 ```
 
 **Proceed to Phase 9.** Do not stop here — the self-audit is mandatory whether or not anything was implemented.
@@ -463,7 +471,7 @@ gh issue close <number> --comment "Resolved in PR #<n>."
 
 3. **For each FAIL item not already tracked, file a labeled issue** so triage knows where the gap belongs:
    ```bash
-   gh issue create --repo dmccoystephenson/forward-one-dev-loop \
+   gh-post issue create --repo dmccoystephenson/forward-one-dev-loop \
      --title "<short description of the gap>" \
      --body "<what was ambiguous or missing, and suggested instruction text>" \
      --label <one-of: template-rule | repo-specific | edge-case | research-gap | process>
